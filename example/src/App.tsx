@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import {
   Camera,
   useCameraDevice,
@@ -7,7 +7,6 @@ import {
   useFrameProcessor,
 } from 'react-native-vision-camera';
 import { Options, useResizePlugin } from 'vision-camera-resize-plugin';
-import { useSharedValue } from 'react-native-reanimated';
 import {
   Skia,
   Image,
@@ -15,20 +14,24 @@ import {
   Canvas,
   SkImage,
 } from '@shopify/react-native-skia';
-import { useRunOnJS } from 'react-native-worklets-core';
+import { useRunOnJS, useSharedValue } from 'react-native-worklets-core';
 import { createSkiaImageFromData } from './SkiaUtils';
 
 type PixelFormat = Options<'uint8'>['pixelFormat'];
 
-const WIDTH = 480;
-const HEIGHT = 640;
+const WIDTH = 320;
+const HEIGHT = 320;
+const DISPLAY_SIZE = 500;
 const TARGET_TYPE = 'uint8' as const;
 const TARGET_FORMAT: PixelFormat = 'rgba';
 
 export default function App() {
   const permission = useCameraPermission();
   const device = useCameraDevice('back');
-  const previewImage = useSharedValue<SkImage | null>(null);
+
+  const [previewImage, setPreviewImage] = React.useState<SkImage | null>(null);
+
+  const lastUpdate = useSharedValue(0);
 
   React.useEffect(() => {
     permission.requestPermission();
@@ -39,8 +42,10 @@ export default function App() {
   const updatePreviewImageFromData = useRunOnJS(
     (data: SkData, pixelFormat: PixelFormat) => {
       const image = createSkiaImageFromData(data, WIDTH, HEIGHT, pixelFormat);
-      previewImage.value?.dispose();
-      previewImage.value = image;
+      setPreviewImage((prev) => {
+        prev?.dispose();
+        return image;
+      });
       data.dispose();
     },
     []
@@ -50,53 +55,66 @@ export default function App() {
     (frame) => {
       'worklet';
 
-      const start = performance.now();
+      const now = performance.now();
+      if (now - lastUpdate.value < 5000) return;
+      lastUpdate.value = now;
 
+      const start = performance.now();
       const result = plugin.resize(frame, {
-        scale: {
-          width: WIDTH,
-          height: HEIGHT,
-        },
+        scale: { width: WIDTH, height: HEIGHT },
+        rotation: '90deg',
+        padding: { color: [0, 0, 0] },
         dataType: TARGET_TYPE,
         pixelFormat: TARGET_FORMAT,
-        rotation: '90deg',
-        mirror: true,
       });
+
+      console.log(
+        `frame: ${frame.width}x${frame.height} → result: ${result.length} bytes (expected: ${WIDTH * HEIGHT * 4})`
+      );
 
       const data = Skia.Data.fromBytes(result);
       updatePreviewImageFromData(data, TARGET_FORMAT);
       const end = performance.now();
-
-      console.log(
-        `Resized ${frame.width}x${frame.height} into 100x100 frame (${
-          result.length
-        }) in ${(end - start).toFixed(2)}ms`
-      );
+      console.log(`Resize took ${(end - start).toFixed(2)}ms`);
     },
     [updatePreviewImageFromData]
   );
 
+  if (!permission.hasPermission) {
+    return (
+      <View style={styles.container}>
+        <Text onPress={permission.requestPermission}>Grant Permission</Text>
+      </View>
+    );
+  }
+
+  if (device == null) {
+    return (
+      <View style={styles.container}>
+        <Text style={{ color: '#fff' }}>No camera device found</Text>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.container}>
-      {permission.hasPermission && device != null && (
-        <Camera
-          device={device}
-          enableFpsGraph
-          style={StyleSheet.absoluteFill}
-          isActive={true}
-          pixelFormat="yuv"
-          frameProcessor={frameProcessor}
-        />
-      )}
+      <Camera
+        device={device}
+        style={styles.camera}
+        isActive={true}
+        pixelFormat="yuv"
+        frameProcessor={frameProcessor}
+      />
       <View style={styles.canvasWrapper}>
-        <Canvas style={{ width: WIDTH, height: HEIGHT }}>
+        <Text style={styles.label}>{WIDTH}x{HEIGHT} padded output (updates every 5s)</Text>
+        <Canvas style={{ width: DISPLAY_SIZE, height: DISPLAY_SIZE }}>
           <Image
             image={previewImage}
             x={0}
             y={0}
-            width={WIDTH}
-            height={HEIGHT}
-            fit="cover"
+            width={DISPLAY_SIZE}
+            height={DISPLAY_SIZE}
+            fit="fill"
           />
         </Canvas>
       </View>
@@ -107,17 +125,21 @@ export default function App() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+    flexDirection: 'column',
+    backgroundColor: '#000',
+  },
+  camera: {
+    flex: 1,
+    width: '100%',
+  },
+  canvasWrapper: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  box: {
-    width: 60,
-    height: 60,
-    marginVertical: 20,
-  },
-  canvasWrapper: {
-    position: 'absolute',
-    bottom: 80,
-    left: 20,
+  label: {
+    color: '#fff',
+    marginBottom: 8,
+    fontSize: 12,
   },
 });
