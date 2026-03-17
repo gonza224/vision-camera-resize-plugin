@@ -29,6 +29,7 @@ typedef NS_ENUM(NSInteger, Rotation) { Rotation0 = 0, Rotation90 = 90, Rotation1
   FrameBuffer* _argbBuffer;
   // 2. ARGB (?x?) -> ARGB (!x!)
   FrameBuffer* _resizeBuffer;
+  FrameBuffer* _paddingBuffer;
   FrameBuffer* _mirrorBuffer;
   FrameBuffer* _rotateBuffer;
   // 3. ARGB (!x!) -> !!!! (!x!)
@@ -472,6 +473,42 @@ vImage_YpCbCrPixelRange getRange(FourCharCode pixelFormat) {
   return _rotateBuffer;
 }
 
+- (FrameBuffer*)padARGB:(FrameBuffer*)buffer
+             toWidth:(size_t)targetWidth
+             height:(size_t)targetHeight
+                  r:(uint8_t)padR
+                  g:(uint8_t)padG
+                  b:(uint8_t)padB {
+  size_t scaledW = buffer.width;
+  size_t scaledH = buffer.height;
+  size_t offsetX = (targetWidth  - scaledW) / 2;
+  size_t offsetY = (targetHeight - scaledH) / 2;
+
+  if (_paddingBuffer == nil || _paddingBuffer.width != targetWidth || _paddingBuffer.height != targetHeight) {
+    _paddingBuffer = [[FrameBuffer alloc] initWithWidth:targetWidth height:targetHeight pixelFormat:ARGB dataType:UINT8 proxy:_proxy];
+  }
+
+  // Fill with pad color
+  const vImage_Buffer* padDst = _paddingBuffer.imageBuffer;
+  Pixel_8888 fillPixel = { 255, padR, padG, padB };
+  vImageBufferFill_ARGB8888(padDst, fillPixel, kvImageNoFlags);
+
+  // Blit scaled result into center
+  uint8_t* srcData = (uint8_t*)buffer.imageBuffer->data;
+  uint8_t* dstData = (uint8_t*)padDst->data;
+  size_t bytesPerPixel = 4;
+  size_t dstStride = padDst->rowBytes;
+  size_t srcStride = buffer.imageBuffer->rowBytes;
+
+  for (size_t row = 0; row < scaledH; row++) {
+    uint8_t* dst = dstData + (offsetY + row) * dstStride + offsetX * bytesPerPixel;
+    uint8_t* src = srcData + row * srcStride;
+    memcpy(dst, src, scaledW * bytesPerPixel);
+  }
+
+  return _paddingBuffer;
+}
+
 // Used only for debugging/inspecting the Image.
 - (UIImage*)bufferToImage:(FrameBuffer*)buffer {
   CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
@@ -525,33 +562,52 @@ vImage_YpCbCrPixelRange getRange(FourCharCode pixelFormat) {
   double cropHeight = (double)frame.height;
   double cropX = 0;
   double cropY = 0;
+
   NSDictionary* crop = arguments[@"crop"];
-  if (crop != nil) {
+  NSDictionary* padding = arguments[@"padding"];
+  uint8_t padR = 0, padG = 0, padB = 0;
+
+  if (padding != nil) {
+    NSArray* color = padding[@"color"];
+    if (color != nil) {
+      padR = ((NSNumber*)color[0]).unsignedCharValue;
+      padG = ((NSNumber*)color[1]).unsignedCharValue;
+      padB = ((NSNumber*)color[2]).unsignedCharValue;
+    }
+  }
+
+  if (padding != nil) {
+      // Basically take full frame
+      cropWidth = frame.width;
+      cropHeight = frame.height;
+      cropX = 0;
+      cropY = 0;
+      NSLog(@"ResizePlugin: Padding mode, take full frame: %f x %f.", cropWidth, cropHeight);
+  } else if (crop != nil) {
     cropWidth = ((NSNumber*)crop[@"width"]).doubleValue;
     cropHeight = ((NSNumber*)crop[@"height"]).doubleValue;
     cropX = ((NSNumber*)crop[@"x"]).doubleValue;
     cropY = ((NSNumber*)crop[@"y"]).doubleValue;
     NSLog(@"ResizePlugin: Cropping to %f x %f, at (%f, %f)", cropWidth, cropHeight, cropX, cropY);
-  } else {
-    if (scale != nil) {
-      double aspectRatio = (double)frame.width / (double)frame.height;
-      double targetAspectRatio = scaleWidth / scaleHeight;
+  } else if (scale != nil) {
+    // Center crop to target aspect ratio
+    double aspectRatio = (double)frame.width / (double)frame.height;
+    double targetAspectRatio = scaleWidth / scaleHeight;
 
-      if (aspectRatio > targetAspectRatio) {
-        // 1920x1080
-        cropWidth = frame.height * targetAspectRatio;
-        cropHeight = frame.height;
-      } else {
-        // 1080x1920
-        cropWidth = frame.width;
-        cropHeight = frame.width / targetAspectRatio;
-      }
-      cropX = (frame.width / 2) - (cropWidth / 2);
-      cropY = (frame.height / 2) - (cropHeight / 2);
-      NSLog(@"ResizePlugin: Cropping to %f x %f at (%f, %f).", cropWidth, cropHeight, cropX, cropY);
+    if (aspectRatio > targetAspectRatio) {
+      // 1920x1080
+      cropWidth = frame.height * targetAspectRatio;
+      cropHeight = frame.height;
     } else {
-      NSLog(@"ResizePlugin: Both scale and crop are nil, using Frame's original dimensions.");
+      // 1080x1920
+      cropWidth = frame.width;
+      cropHeight = frame.width / targetAspectRatio;
     }
+    cropX = (frame.width / 2) - (cropWidth / 2);
+    cropY = (frame.height / 2) - (cropHeight / 2);
+    NSLog(@"ResizePlugin: Cropping to %f x %f at (%f, %f).", cropWidth, cropHeight, cropX, cropY);
+  } else {
+    NSLog(@"ResizePlugin: Both scale and crop are nil, using Frame's original dimensions.");
   }
 
   ConvertPixelFormat pixelFormat = BGRA;
@@ -591,8 +647,23 @@ vImage_YpCbCrPixelRange getRange(FourCharCode pixelFormat) {
 
   // 3. Resize
   CGRect cropRect = CGRectMake(cropX, cropY, cropWidth, cropHeight);
-  CGSize scaleSize = CGSizeMake(scaleWidth, scaleHeight);
-  result = [self resizeARGB:result crop:cropRect scale:scaleSize];
+
+  if (padding != nil) {
+    double scaleRatio = MIN(scaleWidth / frame.width, scaleHeight / frame.height);
+    size_t scaledW = MIN((size_t)(frame.width  * scaleRatio) & ~1, (size_t)scaleWidth);
+    size_t scaledH = MIN((size_t)(frame.height * scaleRatio) & ~1, (size_t)scaleHeight);
+
+    // Scale full frame to fit size (no crop, just scale down)
+    CGSize fitSize = CGSizeMake(scaledW, scaledH);
+    result = [self resizeARGB:result crop:cropRect scale:fitSize];
+
+    // Pad scaled result to target size with given color
+    result = [self padARGB:result toWidth:scaleWidth height:scaleHeight r:padR g:padG b:padB];
+  } else {
+    // Original behavior with crop + scale
+    CGSize scaleSize = CGSizeMake(scaleWidth, scaleHeight);
+    result = [self resizeARGB:result crop:cropRect scale:scaleSize];
+  }
 
   // 4. Rotate
   result = [self rotateARGBBuffer:result rotation:rotation];

@@ -34,16 +34,15 @@ class ResizePlugin(private val proxy: VisionCameraProxy) : FrameProcessorPlugin(
   private external fun initHybrid(): HybridData
   private external fun resize(
     image: Image,
-    cropX: Int,
-    cropY: Int,
-    cropWidth: Int,
-    cropHeight: Int,
-    scaleWidth: Int,
-    scaleHeight: Int,
+    cropX: Int, cropY: Int,
+    cropWidth: Int, cropHeight: Int,
+    scaleWidth: Int, scaleHeight: Int,
     rotation: Int,
     mirror: Boolean,
     pixelFormat: Int,
-    dataType: Int
+    dataType: Int,
+    hasPadding: Boolean,
+    padR: Int, padG: Int, padB: Int
   ): ByteBuffer
 
   override fun callback(frame: Frame, params: MutableMap<String, Any>?): Any {
@@ -93,8 +92,28 @@ class ResizePlugin(private val proxy: VisionCameraProxy) : FrameProcessorPlugin(
       Log.i(TAG, "Target scale: $scaleWidth x $scaleHeight")
     }
 
+    val padding = params["padding"] as? Map<*, *>
+    var padR = 0
+    var padG = 0
+    var padB = 0
+    if (padding != null) {
+      val color = padding["color"] as? List<*>
+      if (color != null && color.size == 3) {
+        padR = (color[0] as? Double)?.toInt() ?: 0
+        padG = (color[1] as? Double)?.toInt() ?: 0
+        padB = (color[2] as? Double)?.toInt() ?: 0
+      }
+      Log.i(TAG, "Padding color: ($padR, $padG, $padB)")
+    }
+
     val crop = params["crop"] as? Map<*, *>
-    if (crop != null) {
+    if (padding != null) {
+      cropWidth = frame.width
+      cropHeight = frame.height
+      cropX = 0
+      cropY = 0
+      Log.i(TAG, "Padding mode, take full frame: $cropWidth x $cropHeight")
+    } else if (crop != null) {
       val cropWidthDouble = crop["width"] as? Double
       val cropHeightDouble = crop["height"] as? Double
       val cropXDouble = crop["x"] as? Double
@@ -108,8 +127,7 @@ class ResizePlugin(private val proxy: VisionCameraProxy) : FrameProcessorPlugin(
       } else {
         throw Error("Failed to parse values in crop dictionary!")
       }
-    } else {
-      if (scale != null) {
+    } else if (scale != null) {
         val aspectRatio = frame.width.toDouble() / frame.height.toDouble()
         val targetAspectRatio = scaleWidth.toDouble() / scaleHeight.toDouble()
 
@@ -123,9 +141,8 @@ class ResizePlugin(private val proxy: VisionCameraProxy) : FrameProcessorPlugin(
         cropX = (frame.width / 2) - (cropWidth / 2)
         cropY = (frame.height / 2) - (cropHeight / 2)
         Log.i(TAG, "Cropping to $cropWidth x $cropHeight at ($cropX, $cropY)")
-      } else {
+    } else {
         Log.i(TAG, "Both scale and crop are null, using Frame's original dimensions.")
-      }
     }
 
     val formatString = params["pixelFormat"] as? String
@@ -159,7 +176,9 @@ class ResizePlugin(private val proxy: VisionCameraProxy) : FrameProcessorPlugin(
       rotation.degrees,
       mirror,
       targetFormat.ordinal,
-      targetType.ordinal
+      targetType.ordinal,
+      padding != null,
+      padR, padG, padB
     )
 
     return SharedArray(proxy, resized)

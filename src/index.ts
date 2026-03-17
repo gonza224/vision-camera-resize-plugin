@@ -30,17 +30,32 @@ interface Rect extends Size {
   y: number;
 }
 
+interface PaddingOptions {
+  /**
+   * The color to use for padding, in [R, G, B] format. Each value should be between 0 and 255.
+   */
+  color?: [number, number, number];
+}
+
 export interface Options<T extends DataType> {
   /**
    * If set to `true`, the image will be mirrored horizontally.
    */
   mirror?: boolean;
   /**
-   * Crops the image to the given target rect. This is applied first before scaling.
-   *
-   * If this is not set, a center-crop to the given target aspect ratio is automatically calculated.
+   * Crops the image to the given target rect.
+   * Ignored if `padding` is set.
+   * If neither `crop` nor `padding` is set, a center crop will be applied automatically.
    */
   crop?: Rect;
+
+  /**
+   * Pad the image to the given target size instead of cropping.
+   * Takes priority over `crop` if both are set.
+   * If set, the frame will be scaled to fit within the target size while
+   * preserving aspect ratio, with the remaining space filled with the given color.
+   */
+  padding?: PaddingOptions;
   /**
    * Scale the image to the given target size. This is applied after cropping.
    */

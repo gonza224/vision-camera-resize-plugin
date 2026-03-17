@@ -357,6 +357,40 @@ FrameBuffer ResizePlugin::convertARGBBufferTo(const FrameBuffer& frameBuffer, Pi
   return destination;
 }
 
+FrameBuffer ResizePlugin::padARGBBuffer(const FrameBuffer& frameBuffer, int targetWidth, int targetHeight,
+                                        uint8_t padR, uint8_t padG, uint8_t padB) {
+  size_t channels = getChannelCount(PixelFormat::ARGB);
+  size_t channelSize = getBytesPerChannel(DataType::UINT8);
+  size_t argbSize = targetWidth * targetHeight * channels * channelSize;
+
+  if (_paddingBuffer == nullptr || _paddingBuffer->getDirectSize() != argbSize) {
+    _paddingBuffer = allocateBuffer(argbSize, "_paddingBuffer");
+  }
+  FrameBuffer destination = {
+      .width = targetWidth,
+      .height = targetHeight,
+      .pixelFormat = PixelFormat::ARGB,
+      .dataType = DataType::UINT8,
+      .buffer = _paddingBuffer,
+  };
+
+  // Fill with pad color (ARGB order)
+  uint32_t fillColor = (255u << 24) | (padR << 16) | (padG << 8) | padB;
+  libyuv::ARGBRect(destination.data(), destination.bytesPerRow(),
+                   0, 0, targetWidth, targetHeight, fillColor);
+
+  // Blit scaled result into center
+  int offsetX = (targetWidth  - frameBuffer.width)  / 2;
+  int offsetY = (targetHeight - frameBuffer.height) / 2;
+
+  libyuv::ARGBCopy(frameBuffer.data(), frameBuffer.bytesPerRow(),
+                   destination.data() + offsetY * destination.bytesPerRow() + offsetX * channels * channelSize,
+                   destination.bytesPerRow(),
+                   frameBuffer.width, frameBuffer.height);
+
+  return destination;
+}
+
 FrameBuffer ResizePlugin::convertBufferToDataType(const FrameBuffer& frameBuffer, DataType dataType) {
   if (frameBuffer.dataType == dataType) {
     // Already in correct data-type
@@ -398,9 +432,14 @@ FrameBuffer ResizePlugin::convertBufferToDataType(const FrameBuffer& frameBuffer
   return destination;
 }
 
-jni::global_ref<jni::JByteBuffer> ResizePlugin::resize(jni::alias_ref<JImage> image, int cropX, int cropY, int cropWidth, int cropHeight,
-                                                       int scaleWidth, int scaleHeight, int /* Rotation */ rotationOrdinal, bool mirror,
-                                                       int /* PixelFormat */ pixelFormatOrdinal, int /* DataType */ dataTypeOrdinal) {
+jni::global_ref<jni::JByteBuffer> ResizePlugin::resize(jni::alias_ref<JImage> image,
+                                                        int cropX, int cropY,
+                                                        int cropWidth, int cropHeight,
+                                                        int scaleWidth, int scaleHeight,
+                                                        int rotationOrdinal, bool mirror,
+                                                        int pixelFormatOrdinal, int dataTypeOrdinal,
+                                                        bool hasPadding,
+                                                        int padR, int padG, int padB) {
   PixelFormat pixelFormat = static_cast<PixelFormat>(pixelFormatOrdinal);
   DataType dataType = static_cast<DataType>(dataTypeOrdinal);
   Rotation rotation = static_cast<Rotation>(rotationOrdinal);
@@ -411,13 +450,27 @@ jni::global_ref<jni::JByteBuffer> ResizePlugin::resize(jni::alias_ref<JImage> im
   // 2. Crop ARGB
   result = cropARGBBuffer(result, cropX, cropY, cropWidth, cropHeight);
 
-  // 3. Scale ARGB
-  result = scaleARGBBuffer(result, scaleWidth, scaleHeight);
+  if (hasPadding) {
+    // 3. Scale to fit
+    double scaleRatio = std::min((double)scaleWidth / cropWidth, (double)scaleHeight / cropHeight);
+    int scaledW = std::min(((int)(cropWidth  * scaleRatio)) & ~1, scaleWidth);
+    int scaledH = std::min(((int)(cropHeight * scaleRatio)) & ~1, scaleHeight);
+    result = scaleARGBBuffer(result, scaledW, scaledH);
+
+    // 4. Pad into full target size
+    result = padARGBBuffer(result, scaleWidth, scaleHeight,
+                           static_cast<uint8_t>(padR),
+                           static_cast<uint8_t>(padG),
+                           static_cast<uint8_t>(padB));
+  } else {
+    // 3. Scale ARGB (original behavior)
+    result = scaleARGBBuffer(result, scaleWidth, scaleHeight);
+  }
 
   // 4. Rotate ARGB
   result = rotateARGBBuffer(result, rotation);
 
-  // 5 Mirror ARGB if needed
+  // 5. Mirror ARGB if needed
   result = mirrorARGBBuffer(result, mirror);
 
   // 6. Convert from ARGB -> ????
