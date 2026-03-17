@@ -45,9 +45,10 @@ public:
 private:
   explicit ResizePlugin(const alias_ref<jhybridobject>& javaThis);
 
-  global_ref<JByteBuffer> resize(alias_ref<JImage> image, int cropX, int cropY, int cropWidth, int cropHeight, int scaleWidth,
-                                 int scaleHeight, int /* Rotation */ rotation, bool mirror, int /* PixelFormat */ pixelFormat,
-                                 int /* DataType */ dataType);
+  global_ref<JByteBuffer> resize(alias_ref<JImage> image, int cropX, int cropY, int cropWidth,
+                                int cropHeight, int scaleWidth, int scaleHeight,
+                                int rotation, bool mirror, int pixelFormat, int dataType,
+                                bool hasPadding, int padR, int padG, int padB);
 
   FrameBuffer imageToFrameBuffer(alias_ref<JImage> image);
   FrameBuffer cropARGBBuffer(const FrameBuffer& frameBuffer, int x, int y, int width, int height);
@@ -56,6 +57,8 @@ private:
   FrameBuffer convertBufferToDataType(const FrameBuffer& frameBuffer, DataType dataType);
   FrameBuffer rotateARGBBuffer(const FrameBuffer& frameBuffer, Rotation rotation);
   FrameBuffer mirrorARGBBuffer(const FrameBuffer& frameBuffer, bool mirror);
+  FrameBuffer padARGBBuffer(const FrameBuffer& frameBuffer, int targetWidth, int targetHeight, uint8_t padR, uint8_t padG, uint8_t padB);
+  global_ref<JByteBuffer> _paddingBuffer;
   global_ref<JByteBuffer> allocateBuffer(size_t size, std::string debugName);
 
 private:
